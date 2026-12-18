@@ -153,7 +153,7 @@ footer li{margin:4px 0}
 
   function renderHeader() {
     const mins = Math.round((Date.now() - new Date(D.updated)) / 60000);
-    $('upd').textContent = fmtTime(D.updated) + ' 更新' + (mins >= 0 && mins < 600 ? '（' + (mins < 1 ? 'たった今' : mins + '分前') + '）' : '') + '・1時間ごとに自動更新';
+    $('upd').textContent = fmtTime(D.updated) + ' 更新' + (mins >= 0 && mins < 600 ? '（' + (mins < 1 ? 'たった今' : mins + '分前') + '）' : '') + '・30分ごとに自動更新';
     $('chips').innerHTML = D.facilities.map(f =>
       `<button type="button" data-id="${esc(f.id)}" aria-pressed="${sel.includes(f.id)}">${esc(f.name)}<small>${f.courts.length}面</small></button>`).join('');
     const msgs = [];
@@ -161,7 +161,7 @@ footer li{margin:4px 0}
     for (const f of D.facilities) if (!f.ok) msgs.push(`<div class="warn">${esc(f.name)}は最新の取得に失敗したため、${f.updated ? esc(fmtTime(f.updated)) + ' 時点' : '過去'}のデータを表示しています。</div>`);
     $('msgs').innerHTML = msgs.join('');
     $('sources').innerHTML = D.facilities.map(f =>
-      `<li>${esc(f.name)}：<a href="${esc(f.url)}">${esc(f.note || '予約サイト')}</a>${f.updated ? '（' + esc(fmtTime(f.updated)) + ' 取得）' : ''}</li>`).join('');
+      `<li>${esc(f.name)}：<a href="${esc(f.url)}">${esc(f.note || '予約サイト')}</a>${f.updated ? '（' + esc(fmtTime(f.updated)) + ' 取得' + (f.fullUpdated && f.fullUpdated !== f.updated ? '・2週間より先は ' + esc(fmtTime(f.fullUpdated)) + ' 取得' : '') + '）' : ''}</li>`).join('');
   }
 
   function renderList() {

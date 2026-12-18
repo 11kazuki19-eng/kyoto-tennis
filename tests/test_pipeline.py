@@ -17,15 +17,26 @@ async def fake_growone(page):
     scrape.merge_week(result, g_res)
     scrape.trim_tail(result)
     return result
-async def fake_hos(page):
-    return {"courts": h_res["courts"], "days": {"2026-12-21": h_res["blocks"], "2026-12-22": h_res["blocks"]}}
-async def boom(page):
+HOS_CALLS = []
+async def fake_hos(page, old=None, full=True, started=None):
+    # 実物と同じく、直近だけ読む回は先の日付を前回のデータから補う
+    HOS_CALLS.append(full)
+    days = {"2026-12-21": h_res["blocks"]}
+    if full:
+        days["2027-01-20"] = h_res["blocks"]
+        return {"courts": h_res["courts"], "days": days, "fullUpdated": scrape.now_jst().isoformat()}
+    days.update({d: b for d, b in old["days"].items() if d not in days})
+    return {"courts": h_res["courts"], "days": days, "fullUpdated": old["fullUpdated"]}
+async def boom(page, *a, **k):
     raise RuntimeError("テスト用の失敗")
 
 # 「今日」を 2026-12-18 に固定
 import datetime as dt
 real_now = scrape.now_jst
 scrape.now_jst = lambda: dt.datetime(2026, 12, 18, 21, 5, tzinfo=scrape.JST)
+
+def at(h, m):
+    scrape.now_jst = lambda: dt.datetime(2026, 12, 18, h, m, tzinfo=scrape.JST)
 
 def run(g, h):
     scrape.scrape_growone, scrape.scrape_hos = g, h
@@ -45,6 +56,20 @@ check(code == 0, "1回目: 成功")
 check([f["id"] for f in d["facilities"]] == ["takaragaike", "okazaki", "saiin", "mukaijima"], "施設の並び")
 check(all(f["ok"] for f in d["facilities"]), "全施設 ok")
 check(d["facilities"][0]["days"]["2026-12-19"][-1]["free"] == [1, 2, 4], "宝が池 12/19 18-21")
+
+f3 = d["facilities"][3]
+check(HOS_CALLS == [True], "初回は向島を全期間読む")
+check(f3["fullUpdated"] == f3["updated"], "全期間を読んだ時刻を記録")
+
+at(21, 35)
+code, dh = run(fake_growone, fake_hos)
+f3b = dh["facilities"][3]
+check(HOS_CALLS[-1] is False, "30分後は向島を直近だけ読む")
+check("2027-01-20" in f3b["days"] and f3b["fullUpdated"] == f3["fullUpdated"], "先の日付は前回の全期間データを使う")
+at(23, 50)
+code, dh = run(fake_growone, fake_hos)
+check(HOS_CALLS[-1] is True, "約3時間たったら全期間を読み直す")
+at(21, 5)
 
 code, d2 = run(boom, fake_hos)
 check(code == 0, "2回目（予約システムだけ失敗）: 終了コード0")
