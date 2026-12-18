@@ -8,6 +8,7 @@
   - HOS 向島テニスコート
       予約ページのカレンダーでリンクがある日（＝Web予約を受け付けている日）だけ日別ページを読む
       （受付期間外の日は全部「●」と表示されるため）
+      1日1ページで数が多いので、ふだんは直近2週間だけ読み、全期間は約3時間ごとに読む
 
 どちらかの取得に失敗しても、前回の data.json にあるその施設のデータを残す（stale として印を付ける）。
 """
@@ -43,6 +44,9 @@ GROWONE_MAX_WEEKS = int(os.environ.get("GROWONE_MAX_WEEKS", 8))
 HOS = {"id": "mukaijima", "name": "向島", "note": "HOS向島テニスコート・Web予約は前日まで",
        "url": "https://hos-mukaijima-tennis.com/reservation/"}
 HOS_MAX_DAYS = int(os.environ.get("HOS_MAX_DAYS", 45))
+# 向島はページ数が多いので、ふだんは直近だけ読み、全期間は約3時間ごとに読む
+HOS_NEAR_DAYS = int(os.environ.get("HOS_NEAR_DAYS", 14))
+HOS_FULL_EVERY_H = float(os.environ.get("HOS_FULL_EVERY_H", 3))
 
 PAUSE = float(os.environ.get("PAUSE_SEC", 1.0))   # 相手のサーバーに負担をかけないよう、ページ読み込みの間に待つ秒数
 TIMEOUT = 60_000
@@ -208,8 +212,24 @@ async def goto_html(page, url, selector, tries=2):
             await asyncio.sleep(5)
 
 
-async def scrape_hos(page):
-    log("向島: 予約カレンダー")
+def hos_needs_full(old, started):
+    """向島の全期間を読み直す回かどうか。前回の全期間取得から約3時間たっていたら True"""
+    if os.environ.get("HOS_FULL") == "1":
+        return True
+    if not old or not old.get("ok") or not old.get("fullUpdated"):
+        return True
+    try:
+        age = started - dt.datetime.fromisoformat(old["fullUpdated"])
+    except ValueError:
+        return True
+    # 30分おきの実行が数分ずれても3時間ごとに収まるよう、15分の余裕を見る
+    return age >= dt.timedelta(hours=HOS_FULL_EVERY_H) - dt.timedelta(minutes=15)
+
+
+async def scrape_hos(page, old=None, full=True, started=None):
+    """full=False のときは直近 HOS_NEAR_DAYS 日だけ読み、その先は前回の全期間取得のデータを使う"""
+    started = started or now_jst()
+    log("向島: 予約カレンダー（" + ("全期間" if full else f"直近{HOS_NEAR_DAYS}日") + "）")
     await asyncio.to_thread(probe, HOS["url"])
     await goto_html(page, HOS["url"], 'a[href*="/reservation/top/court/"]')
     hrefs = await page.evaluate(
@@ -220,7 +240,7 @@ async def scrape_hos(page):
         raise RuntimeError("予約できる日付が見つかりませんでした")
     log(f"  受付中: {dates[0]} 〜 {dates[-1]}（{len(dates)}日）")
     out = {"courts": [], "days": {}}
-    for d in dates[:HOS_MAX_DAYS]:
+    for d in dates[:HOS_MAX_DAYS if full else HOS_NEAR_DAYS]:
         await asyncio.sleep(PAUSE)
         y, m, dd = d.split("-")
         try:
@@ -236,6 +256,17 @@ async def scrape_hos(page):
         out["days"][d] = res["blocks"]
     if not out["days"]:
         raise RuntimeError("日別ページが1日も読めませんでした")
+    if full:
+        out["fullUpdated"] = started.isoformat()
+    else:
+        # 今回読まなかった日（2週間より先など）は、受付中の日に限って前回のデータを使う
+        open_days = set(dates)
+        kept = {d: b for d, b in old["days"].items() if d in open_days and d not in out["days"]}
+        out["days"].update(kept)
+        out["courts"] = sorted(set(out["courts"]) | set(old.get("courts", [])))
+        out["fullUpdated"] = old["fullUpdated"]
+        log(f"  前回の全期間取得（{old['fullUpdated']}）から {len(kept)}日分を使用")
+    out["days"] = dict(sorted(out["days"].items()))
     return out
 
 
@@ -260,11 +291,15 @@ async def main():
         e = {"id": base["id"], "name": base["name"], "note": base.get("note", ""), "url": base["url"]}
         if ok:
             e.update(courts=data["courts"], days=data["days"], updated=started.isoformat(), ok=True)
+            if data.get("fullUpdated"):
+                e["fullUpdated"] = data["fullUpdated"]
         else:
             old = prev_fac.get(base["id"])
             if old:   # 前回のデータを残す（過去の日付は捨てる）
                 e.update(courts=old.get("courts", []), days={d: b for d, b in old.get("days", {}).items() if d >= today},
                          updated=old.get("updated"), ok=False)
+                if old.get("fullUpdated"):
+                    e["fullUpdated"] = old["fullUpdated"]
             else:
                 e.update(courts=[], days={}, updated=None, ok=False)
             e["error"] = err
@@ -300,7 +335,11 @@ async def main():
 
         # HOS 向島
         try:
-            h = await scrape_hos(page)
+            old = prev_fac.get(HOS["id"])
+            full = hos_needs_full(old, started)
+            if not full:   # 前回の日付のうち過去の日は捨ててから渡す
+                old = {**old, "days": {d: b for d, b in old.get("days", {}).items() if d >= today}}
+            h = await scrape_hos(page, old, full, started)
             facilities.append(entry(HOS, h, True))
             ok_count += 1
         except Exception as ex:

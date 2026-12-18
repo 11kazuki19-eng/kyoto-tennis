@@ -1,10 +1,11 @@
-# 1時間ごとに空き状況を取りに行き、GitHub Pages に公開する
+# 30分ごとに空き状況を取りに行き、GitHub Pages に公開する
 name: update
 
 on:
   schedule:
-    # 日本時間 7:05〜23:05 の毎時（cron は UTC。混雑時は数分〜数十分遅れることがあります）
-    - cron: "5 22,23,0-14 * * *"
+    # 日本時間 7:05〜23:35 の毎時5分と35分（cron は UTC。混雑時は数分〜数十分遅れることがあります）
+    # 向島は相手の負担を減らすため、ふだんは直近2週間だけ読み、全期間は約3時間ごとに読む
+    - cron: "5,35 22,23,0-14 * * *"
   workflow_dispatch:        # Actions タブの「Run workflow」から手動でも動かせる
   push:
     branches: [main]
@@ -46,6 +47,9 @@ jobs:
 
       - name: Scrape
         run: python scraper/scrape.py
+        env:
+          # 手動で「Run workflow」したときは向島も全期間を読む
+          HOS_FULL: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
       - name: Debug files
         if: always()
