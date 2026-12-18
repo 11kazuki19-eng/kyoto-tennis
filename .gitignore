@@ -1,0 +1,4 @@
+docs/data.json
+debug/
+__pycache__/
+.venv/
