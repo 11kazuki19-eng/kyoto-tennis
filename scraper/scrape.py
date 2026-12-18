@@ -17,7 +17,9 @@ import json
 import os
 import re
 import sys
+import time
 import traceback
+import urllib.request
 from pathlib import Path
 
 from playwright.async_api import async_playwright
@@ -140,6 +142,9 @@ async def scrape_growone(page):
             log("  判別できないマス:", st["unknown"])
         if not res["facilities"]:
             raise RuntimeError("空き状況の表が読めませんでした")
+        seen = {d for r in result.values() for d in r["days"]}
+        if seen and {d for f in res["facilities"].values() for d in f["days"]} <= seen:
+            break                                   # 「次の7日分」を押しても先に進まなかった（受付期間の終わり）
         if not merge_week(result, res):            # 1週間まるごと「施設を利用できません」なら、受付期間の先まで来たので終わる
             break
         if not await page.evaluate(HAS_NEXT_JS):
@@ -177,9 +182,36 @@ def trim_tail(result):
 
 
 # ---------------- HOS 向島 ----------------
+def probe(url):
+    """ブラウザを使わずに1回だけ取りに行き、つながるかどうかと時間をログに出す（原因調べ用）"""
+    t = time.monotonic()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            n = len(r.read())
+            log(f"  接続確認: HTTP {r.status}  {n:,} bytes  {time.monotonic() - t:.1f}秒")
+    except Exception as e:
+        log(f"  接続確認: 失敗 {e!r}  {time.monotonic() - t:.1f}秒")
+
+
+async def goto_html(page, url, selector, tries=2):
+    """HTML が届いた時点で次へ進む（画像や外部のスクリプトの読み込み完了は待たない）。失敗したら1回だけやり直す"""
+    for i in range(tries):
+        try:
+            await page.goto(url, timeout=TIMEOUT, wait_until="domcontentloaded")
+            await page.wait_for_selector(selector, timeout=20_000)
+            return
+        except Exception as e:
+            if i == tries - 1:
+                raise
+            log(f"  読み込みをやり直します（{type(e).__name__}）: {url}")
+            await asyncio.sleep(5)
+
+
 async def scrape_hos(page):
     log("向島: 予約カレンダー")
-    await page.goto(HOS["url"], timeout=TIMEOUT, wait_until="load")
+    await asyncio.to_thread(probe, HOS["url"])
+    await goto_html(page, HOS["url"], 'a[href*="/reservation/top/court/"]')
     hrefs = await page.evaluate(
         r"""() => [...new Set([...document.querySelectorAll('a[href*="/reservation/top/court/"]')].map(a => a.href))]"""
     )
@@ -191,7 +223,11 @@ async def scrape_hos(page):
     for d in dates[:HOS_MAX_DAYS]:
         await asyncio.sleep(PAUSE)
         y, m, dd = d.split("-")
-        await page.goto(f"https://hos-mukaijima-tennis.com/reservation/top/court/{y}/{m}/{dd}", timeout=TIMEOUT, wait_until="load")
+        try:
+            await goto_html(page, f"https://hos-mukaijima-tennis.com/reservation/top/court/{y}/{m}/{dd}", "table")
+        except Exception as e:
+            log(f"  読めませんでした（{type(e).__name__}）:", d)
+            continue
         res = await page.evaluate(js_expr(HOS_EXTRACT))
         if not res or not res["blocks"]:
             log("  表が読めません:", d)
@@ -274,7 +310,8 @@ async def main():
             errors.append(msg)
             facilities.append(entry(HOS, None, False, "取得に失敗しました"))
             try:
-                await page.screenshot(path=str(DEBUG / "hos.png"), full_page=True)
+                (DEBUG / "hos.html").write_text(await page.content(), encoding="utf-8")
+                await page.screenshot(path=str(DEBUG / "hos.png"), full_page=True, timeout=15_000)
             except Exception:
                 pass
         await browser.close()
