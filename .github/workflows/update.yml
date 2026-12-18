@@ -1,0 +1,72 @@
+# 1時間ごとに空き状況を取りに行き、GitHub Pages に公開する
+name: update
+
+on:
+  schedule:
+    # 日本時間 7:05〜23:05 の毎時（cron は UTC。混雑時は数分〜数十分遅れることがあります）
+    - cron: "5 22,23,0-14 * * *"
+  workflow_dispatch:        # Actions タブの「Run workflow」から手動でも動かせる
+  push:
+    branches: [main]
+    paths: ["docs/**", "scraper/**", ".github/workflows/**"]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scraper/requirements.txt
+
+      - name: Install
+        run: |
+          pip install -r scraper/requirements.txt
+          python -m playwright install --with-deps chromium
+
+      # 前回公開した data.json を取ってくる（取得に失敗した施設は前回のデータを残すため）
+      - name: Previous data
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          repo="${GITHUB_REPOSITORY#*/}"
+          curl -fsSL "https://${owner}.github.io/${repo}/data.json" -o docs/data.json || echo "前回のデータはありません（初回）"
+
+      - name: Scrape
+        run: python scraper/scrape.py
+
+      - name: Debug files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: debug
+          path: debug/
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
