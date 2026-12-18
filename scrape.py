@@ -1,0 +1,294 @@
+#!/usr/bin/env python3
+"""京都のテニスコートの空き状況を集めて docs/data.json に書く。
+
+取得元
+  - 京都府・市町村共同施設予約システム（宝が池・岡崎・西院）
+      ログインせずに空き状況を検索 → 利用目的「テニス」→ 施設を選ぶ → 7日表示を「次の7日分」で送る
+      （31日表示は面数が多いとサーバーがエラーを返すので使わない）
+  - HOS 向島テニスコート
+      予約ページのカレンダーでリンクがある日（＝Web予約を受け付けている日）だけ日別ページを読む
+      （受付期間外の日は全部「●」と表示されるため）
+
+どちらかの取得に失敗しても、前回の data.json にあるその施設のデータを残す（stale として印を付ける）。
+"""
+import asyncio
+import datetime as dt
+import json
+import os
+import re
+import sys
+import traceback
+from pathlib import Path
+
+from playwright.async_api import async_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+OUT = ROOT / "docs" / "data.json"
+DEBUG = ROOT / "debug"
+JST = dt.timezone(dt.timedelta(hours=9))
+HERE = Path(__file__).resolve().parent
+
+# ---------------- 設定 ----------------
+GROWONE_WELCOME = "https://g-kyoto.growone.net/eshisetsu/menu/Welcome.cgi"
+# checkMeisaiUniqKey は施設選択画面のチェックボックスの値。見つからない時は title（「京都市○○テニスコートを選択」）で探す
+GROWONE_FACILITIES = [
+    {"id": "takaragaike", "name": "宝が池", "page": "宝が池公園", "key": "261009_001_05_02_02"},
+    {"id": "okazaki", "name": "岡崎", "page": "岡崎公園", "key": "261009_001_07_02_02"},
+    {"id": "saiin", "name": "西院", "page": "西院公園", "key": "261009_001_17_01_02"},
+]
+GROWONE_MAX_WEEKS = int(os.environ.get("GROWONE_MAX_WEEKS", 8))
+
+HOS = {"id": "mukaijima", "name": "向島", "note": "HOS向島テニスコート・Web予約は前日まで",
+       "url": "https://hos-mukaijima-tennis.com/reservation/"}
+HOS_MAX_DAYS = int(os.environ.get("HOS_MAX_DAYS", 45))
+
+PAUSE = float(os.environ.get("PAUSE_SEC", 1.0))   # 相手のサーバーに負担をかけないよう、ページ読み込みの間に待つ秒数
+TIMEOUT = 60_000
+
+GROWONE_EXTRACT = (HERE / "growone_extract.js").read_text(encoding="utf-8")
+HOS_EXTRACT = (HERE / "hos_extract.js").read_text(encoding="utf-8")
+
+
+def js_expr(src: str) -> str:
+    """先頭のコメント行を除いて、page.evaluate に渡せる関数式にする"""
+    return "\n".join(l for l in src.splitlines() if not l.lstrip().startswith("//")).strip()
+
+
+def now_jst() -> dt.datetime:
+    return dt.datetime.now(JST).replace(microsecond=0)
+
+
+def log(*a):
+    print(f"[{now_jst():%H:%M:%S}]", *a, flush=True)
+
+
+# ---------------- 京都府・市町村共同施設予約システム ----------------
+STEP_SEARCH_JS = r"""async () => {
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const radio = (name, text) => {
+    const all = [...document.querySelectorAll('input[type=radio]')];
+    const lab = r => r.labels && r.labels[0] ? r.labels[0].textContent.trim() : '';
+    return all.find(r => r.name === name && lab(r) === text) || all.find(r => lab(r) === text);
+  };
+  const link = [...document.querySelectorAll('a')].find(a => a.textContent.includes('ログインせずに空き状況を検索'));
+  if (!link) throw new Error('「ログインせずに空き状況を検索」が見つかりません');
+  link.click(); await wait(600);
+  for (const [name, text] of [['yoyakuMode', '施設の空き照会／予約申込'], ['jouken1', '利用目的で検索'], ['catSel1', 'スポーツ'], ['genSel1', 'テニス']]) {
+    const r = radio(name, text);
+    if (!r) throw new Error('選択肢が見つかりません: ' + text);
+    (r.labels && r.labels[0] ? r.labels[0] : r).click();
+    await wait(500);
+    if (!r.checked) throw new Error('選べませんでした: ' + text);
+  }
+  return true;
+}"""
+
+CLICK_BUTTON_JS = r"""(text) => {
+  const b = [...document.querySelectorAll('button,a,input[type=button],input[type=submit]')].find(x => (x.textContent || x.value || '').includes(text));
+  if (!b) throw new Error('ボタンが見つかりません: ' + text);
+  b.click();
+  return true;
+}"""
+
+SELECT_FACILITIES_JS = r"""(list) => {
+  const got = [];
+  for (const f of list) {
+    let i = document.querySelector(`input[name=checkMeisaiUniqKey][value="${f.key}"]`);
+    if (!i) {
+      const tr = [...document.querySelectorAll('tr[title]')].find(t => t.title.includes(f.page + 'テニスコート'));
+      i = tr && tr.querySelector('input[type=checkbox]');
+    }
+    if (!i) continue;
+    if (!i.checked) (i.closest('tr') || i).click();
+    if (!i.checked) i.checked = true;
+    got.push(f.page);
+  }
+  return got;
+}"""
+
+HAS_NEXT_JS = r"""() => !![...document.querySelectorAll('a')].find(a => a.textContent.includes('次の7日分'))"""
+
+
+async def click_and_wait(page, text):
+    async with page.expect_navigation(timeout=TIMEOUT, wait_until="domcontentloaded"):
+        await page.evaluate(CLICK_BUTTON_JS, text)
+    await page.wait_for_load_state("load", timeout=TIMEOUT)
+
+
+async def scrape_growone(page):
+    """戻り値: {施設id: {"courts": [...], "days": {date: [blocks]}}}"""
+    log("予約システム: トップページ")
+    await page.goto(GROWONE_WELCOME, timeout=TIMEOUT, wait_until="load")
+    await page.evaluate(STEP_SEARCH_JS)
+    await click_and_wait(page, "選択した条件で次へ")
+    await asyncio.sleep(PAUSE)
+
+    log("予約システム: 施設を選択")
+    got = await page.evaluate(SELECT_FACILITIES_JS, GROWONE_FACILITIES)
+    if not got:
+        raise RuntimeError("施設選択画面で対象の施設が見つかりませんでした")
+    log("  選択:", "、".join(got))
+    await click_and_wait(page, "選択した施設で検索")
+
+    result = {f["id"]: {"courts": [], "days": {}} for f in GROWONE_FACILITIES if f["page"] in got}
+    for week in range(GROWONE_MAX_WEEKS):
+        await asyncio.sleep(PAUSE)
+        res = await page.evaluate(js_expr(GROWONE_EXTRACT))
+        st = res["stats"]
+        log(f"  週{week + 1}: 表 {st['read']}/{st['tables']}  状態 {st['kinds']}")
+        if st.get("unknown"):
+            log("  判別できないマス:", st["unknown"])
+        if not res["facilities"]:
+            raise RuntimeError("空き状況の表が読めませんでした")
+        if not merge_week(result, res):            # 1週間まるごと「施設を利用できません」なら、受付期間の先まで来たので終わる
+            break
+        if not await page.evaluate(HAS_NEXT_JS):
+            break
+        await click_and_wait(page, "次の7日分")
+
+    trim_tail(result)
+    return result
+
+
+def merge_week(result, res):
+    """1週間分の抽出結果を施設idごとにまとめる。予約できる枠が1つでもあれば True"""
+    by_page = {f["page"]: f for f in GROWONE_FACILITIES}
+    bookable = False
+    for name, f in res["facilities"].items():
+        conf = by_page.get(name) or next((c for p, c in by_page.items() if p in name or name in p), None)
+        if not conf:
+            log("  （対象外の施設）", name)
+            continue
+        r = result.setdefault(conf["id"], {"courts": [], "days": {}})
+        r["courts"] = sorted(set(r["courts"]) | set(f["courts"]))
+        for date, blocks in f["days"].items():
+            r["days"][date] = blocks
+            if any(b["total"] > 0 for b in blocks):
+                bookable = True
+    return bookable
+
+
+def trim_tail(result):
+    """末尾の「全部利用できない日」（まだ予約受付前の日）は落とす。年末年始などの途中の休みは残す"""
+    for r in result.values():
+        dates = sorted(r["days"])
+        while dates and not any(b["total"] > 0 for b in r["days"][dates[-1]]):
+            r["days"].pop(dates.pop())
+
+
+# ---------------- HOS 向島 ----------------
+async def scrape_hos(page):
+    log("向島: 予約カレンダー")
+    await page.goto(HOS["url"], timeout=TIMEOUT, wait_until="load")
+    hrefs = await page.evaluate(
+        r"""() => [...new Set([...document.querySelectorAll('a[href*="/reservation/top/court/"]')].map(a => a.href))]"""
+    )
+    dates = sorted({"-".join(m.groups()) for h in hrefs if (m := re.search(r"court/(\d{4})/(\d\d)/(\d\d)", h))})
+    if not dates:
+        raise RuntimeError("予約できる日付が見つかりませんでした")
+    log(f"  受付中: {dates[0]} 〜 {dates[-1]}（{len(dates)}日）")
+    out = {"courts": [], "days": {}}
+    for d in dates[:HOS_MAX_DAYS]:
+        await asyncio.sleep(PAUSE)
+        y, m, dd = d.split("-")
+        await page.goto(f"https://hos-mukaijima-tennis.com/reservation/top/court/{y}/{m}/{dd}", timeout=TIMEOUT, wait_until="load")
+        res = await page.evaluate(js_expr(HOS_EXTRACT))
+        if not res or not res["blocks"]:
+            log("  表が読めません:", d)
+            continue
+        out["courts"] = sorted(set(out["courts"]) | set(res["courts"]))
+        out["days"][d] = res["blocks"]
+    if not out["days"]:
+        raise RuntimeError("日別ページが1日も読めませんでした")
+    return out
+
+
+# ---------------- まとめ ----------------
+def load_previous():
+    try:
+        return json.loads(OUT.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+async def main():
+    started = now_jst()
+    today = started.date().isoformat()
+    prev = load_previous()
+    prev_fac = {f["id"]: f for f in (prev or {}).get("facilities", [])}
+    DEBUG.mkdir(exist_ok=True)
+
+    facilities, errors, ok_count = [], [], 0
+
+    def entry(base, data, ok, err=None):
+        e = {"id": base["id"], "name": base["name"], "note": base.get("note", ""), "url": base["url"]}
+        if ok:
+            e.update(courts=data["courts"], days=data["days"], updated=started.isoformat(), ok=True)
+        else:
+            old = prev_fac.get(base["id"])
+            if old:   # 前回のデータを残す（過去の日付は捨てる）
+                e.update(courts=old.get("courts", []), days={d: b for d, b in old.get("days", {}).items() if d >= today},
+                         updated=old.get("updated"), ok=False)
+            else:
+                e.update(courts=[], days={}, updated=None, ok=False)
+            e["error"] = err
+        return e
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        ctx = await browser.new_context(locale="ja-JP", timezone_id="Asia/Tokyo", viewport={"width": 1280, "height": 900})
+        page = await ctx.new_page()
+        page.on("dialog", lambda d: (log("  ダイアログ:", d.message), asyncio.ensure_future(d.dismiss())))
+
+        # 京都府・市町村共同施設予約システム
+        try:
+            g = await scrape_growone(page)
+            ok_count += 1
+        except Exception as ex:
+            g = None
+            msg = f"予約システムの取得に失敗: {ex}"
+            log(msg)
+            traceback.print_exc()
+            errors.append(msg)
+            try:
+                await page.screenshot(path=str(DEBUG / "growone.png"), full_page=True)
+                (DEBUG / "growone.html").write_text(await page.content(), encoding="utf-8")
+            except Exception:
+                pass
+        for f in GROWONE_FACILITIES:
+            base = {**f, "note": "京都府・市町村共同施設予約システム", "url": GROWONE_WELCOME}
+            if g is not None and f["id"] in g:
+                facilities.append(entry(base, g[f["id"]], True))
+            else:
+                facilities.append(entry(base, None, False, "取得に失敗しました" if g is None else "施設が見つかりませんでした"))
+
+        # HOS 向島
+        try:
+            h = await scrape_hos(page)
+            facilities.append(entry(HOS, h, True))
+            ok_count += 1
+        except Exception as ex:
+            msg = f"向島の取得に失敗: {ex}"
+            log(msg)
+            traceback.print_exc()
+            errors.append(msg)
+            facilities.append(entry(HOS, None, False, "取得に失敗しました"))
+            try:
+                await page.screenshot(path=str(DEBUG / "hos.png"), full_page=True)
+            except Exception:
+                pass
+        await browser.close()
+
+    data = {"updated": now_jst().isoformat(), "facilities": facilities, "errors": errors}
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    log("書き出し:", OUT, f"{OUT.stat().st_size:,} bytes")
+    for f in facilities:
+        days = sorted(f["days"])
+        log(f"  {f['name']}: {'OK' if f['ok'] else '前回のまま'}  {days[0] if days else '-'} 〜 {days[-1] if days else '-'}  {len(f['courts'])}面")
+    if ok_count == 0:
+        sys.exit(1)   # 全部失敗したら Actions を失敗にして気づけるようにする
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

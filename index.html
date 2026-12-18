@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>テニスコート空き状況</title>
+<meta name="description" content="宝が池・岡崎・西院・向島のテニスコートの空き状況を、日付と時間帯ごとの空き面数で一覧できるページ。1時間ごとに自動更新。">
+<meta name="theme-color" content="#1d5c3a">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@500;700;900&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f7f8f3,#0e1712);--ink:light-dark(#18211b,#e6ede7);--mute:light-dark(#5d685f,#9aab9f);--line:light-dark(#dfe4dc,#233229);--card:light-dark(#fff,#142019);--court:#1d5c3a;--ball:#d9f23f;--g1:light-dark(#e6f4e8,#1b3524);--g2:light-dark(#a9dcb6,#2f6b43);--we:light-dark(#c0392b,#ff8a7a);--sat:light-dark(#1f5fa8,#8bb8ff)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 "Zen Kaku Gothic New","Hiragino Sans","Noto Sans JP",sans-serif;overflow-x:clip}
+.w{max-width:960px;margin:0 auto;padding:0 14px}
+button,select{font:inherit;color:inherit}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--ball);outline-offset:2px}
+a{color:light-dark(var(--court),#9fdc6a)}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{background:var(--court);color:#fff;padding:18px 0 14px}
+.top h1{font-size:clamp(24px,5vw,34px);font-weight:900;margin:0;line-height:1.1}
+.upd{margin:6px 0 0;font-size:13px;color:#d6e8dc}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.chips button{min-height:40px;padding:6px 14px;border-radius:999px;border:2px solid rgba(255,255,255,.55);background:transparent;color:#fff;font-weight:700}
+.chips button[aria-pressed=true]{background:var(--ball);border-color:var(--ball);color:#13301f}
+.chips small{font-weight:500;opacity:.8;margin-left:4px}
+</style>
+<header class="top">
+  <div class="w">
+    <h1>テニスコート空き状況</h1>
+    <p class="upd" id="upd">読み込み中…</p>
+    <div class="chips" id="chips" aria-label="表示する施設"></div>
+  </div>
+</header>
+
+<style>
+.bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:12px 0 4px}
+.bar .back{min-height:40px;padding:6px 14px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-weight:700}
+.bar label{font-size:14px;color:var(--mute)}
+.bar select{min-height:36px;padding:2px 6px;border-radius:8px;border:1px solid var(--line);background:var(--card);font-size:16px}
+.note{font-size:13px;color:var(--mute);margin:6px 0}
+.warn{background:light-dark(#fff7d6,#3a3214);border:1px solid light-dark(#ecd98b,#6b5a1d);border-radius:10px;padding:8px 12px;font-size:13px;margin:8px 0}
+.sample{background:light-dark(#e9f1ff,#17263d);border-color:light-dark(#b9cdf0,#2e4a75)}
+</style>
+<main class="w">
+  <div class="bar">
+    <button class="back" id="back" type="button" hidden>← 一覧に戻る</button>
+    <label>強調 <select id="need"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>6</option><option>8</option></select> 面以上</label>
+  </div>
+  <div id="msgs"></div>
+
+  <style>
+  .tbl{width:100%;border-collapse:collapse;table-layout:fixed;background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+  .tbl th,.tbl td{border:1px solid var(--line);padding:6px 4px;text-align:center;vertical-align:middle}
+  .tbl thead th{font-size:12px;color:var(--mute);background:light-dark(#fafbf8,#111b15);font-weight:700}
+  .tbl tbody th{font-size:13px;font-weight:700;background:light-dark(#fafbf8,#111b15)}
+  .tbl td b{display:block;font-size:20px;line-height:1.1;font-variant-numeric:tabular-nums}
+  .tbl td small{display:block;font-size:11px;color:var(--mute);line-height:1.3;margin-top:2px}
+  .tbl td.z b{color:light-dark(#b8beb9,#4a5a4f);font-size:16px}
+  .tbl td.y{background:var(--g1)}
+  .tbl td.g{background:var(--g2)}
+  .tbl td.g small{color:light-dark(#21432c,#d9f0df)}
+  .tbl td.na{color:light-dark(#c3c8c4,#3f4c43);font-size:12px}
+  .we{color:var(--we)}.sat{color:var(--sat)}
+  #list tbody tr{cursor:pointer}
+  #list tbody tr:hover td,#list tbody tr:hover th{filter:brightness(.97)}
+  #list thead th:first-child{width:5.6em}
+  #list .dt{font-size:14px}
+  #list .dt span{display:block;font-size:11px;font-weight:500}
+  </style>
+  <section id="list" aria-label="日付ごとの一覧">
+    <p class="note">時間帯ごとの<strong>最大空き面数</strong>（選んだ施設の合計）です。日付を押すと、その日の面ごとの空きを表示します。</p>
+    <table class="tbl"><thead><tr><th>日付</th><th>8–12時</th><th>12–16時</th><th>16–18時</th><th>18–21時</th></tr></thead><tbody id="listBody"></tbody></table>
+  </section>
+
+  <style>
+  .days{display:flex;gap:6px;overflow-x:auto;scroll-snap-type:x proximity;padding:4px 0 8px}
+  .days button{flex:0 0 auto;scroll-snap-align:start;min-height:44px;padding:4px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card);font-size:13px;line-height:1.2}
+  .days button span{display:block;font-size:11px}
+  .days button[aria-current=true]{background:var(--court);border-color:var(--court);color:#fff}
+  .days button[aria-current=true] span{color:#fff}
+  #day h2{font-size:20px;margin:6px 0 2px}
+  #day thead th:first-child{width:3.6em}
+  #day thead th.sum{width:2.8em}
+  #day .tbl td b{font-size:18px}
+  #day .tbl td .t{font-size:11px;color:var(--mute);font-weight:500}
+  #day .tbl tbody th{font-size:12px}
+  </style>
+  <section id="day" hidden aria-label="日別の空き状況">
+    <div class="days" id="days"></div>
+    <h2 id="dayTitle"></h2>
+    <p class="note">大きな数字が空き面数、「/」の後ろがその枠の面数、小さな数字は空いている面の番号です。2〜3時間の行にまたがる欄は、その長さでまとめて予約する枠です。</p>
+    <table class="tbl" id="dayTbl"></table>
+  </section>
+</main>
+
+<style>
+footer{margin:28px 0 0;padding:18px 0 32px;border-top:1px solid var(--line);font-size:13px;color:var(--mute)}
+footer ul{padding-left:1.2em;margin:6px 0}
+footer li{margin:4px 0}
+</style>
+<footer>
+  <div class="w">
+    <ul id="sources"></ul>
+    <ul>
+      <li>予約は各施設のサイトで行ってください。ここに出るのは取得した時点の空き状況です。</li>
+      <li>京都御苑のテニスコートは窓口での申込みのみのため載っていません。</li>
+    </ul>
+  </div>
+</footer>
+
+<script>
+{
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const W = '日月火水木金土';
+  const BANDS = [[8, 12], [12, 16], [16, 18], [18, 21]];
+  const todayJST = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Tokyo' });
+  const hr = s => +s.slice(0, 2);
+  let D = null, sel = [], need = 2;
+
+  try { need = +localStorage.getItem('needN') || 2; } catch (e) {}
+  $('need').value = String(need);
+
+  function dateLabel(iso) {
+    const [y, m, d] = iso.split('-').map(Number);
+    const w = new Date(y, m - 1, d).getDay();
+    return { md: m + '/' + d, w: W[w], cls: w === 0 ? 'we' : w === 6 ? 'sat' : '' };
+  }
+  function cls(v) { return v == null ? 'na' : v === 0 ? 'z' : v >= need ? 'g' : 'y'; }
+  // 施設・日付ごとに「時刻 → その時刻を含む枠」
+  function hourMap(f, date) {
+    const m = {};
+    for (const b of (f.days[date] || [])) for (let h = hr(b.s); h < hr(b.e); h++) m[h] = b;
+    return m;
+  }
+  function freeAt(b) { return b ? (b.total ? b.free.length : null) : undefined; }
+  const facs = () => D.facilities.filter(f => sel.includes(f.id));
+  const allDates = () => [...new Set(D.facilities.flatMap(f => Object.keys(f.days)))].filter(d => d >= todayJST).sort();
+
+  function fmtTime(iso) {
+    if (!iso) return '';
+    const t = new Date(iso);
+    return t.toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  }
+
+  function renderHeader() {
+    const mins = Math.round((Date.now() - new Date(D.updated)) / 60000);
+    $('upd').textContent = fmtTime(D.updated) + ' 更新' + (mins >= 0 && mins < 600 ? '（' + (mins < 1 ? 'たった今' : mins + '分前') + '）' : '') + '・1時間ごとに自動更新';
+    $('chips').innerHTML = D.facilities.map(f =>
+      `<button type="button" data-id="${esc(f.id)}" aria-pressed="${sel.includes(f.id)}">${esc(f.name)}<small>${f.courts.length}面</small></button>`).join('');
+    const msgs = [];
+    if (D.sample) msgs.push('<div class="warn sample">これは表示確認用のサンプルデータ（架空の空き状況）です。</div>');
+    for (const f of D.facilities) if (!f.ok) msgs.push(`<div class="warn">${esc(f.name)}は最新の取得に失敗したため、${f.updated ? esc(fmtTime(f.updated)) + ' 時点' : '過去'}のデータを表示しています。</div>`);
+    $('msgs').innerHTML = msgs.join('');
+    $('sources').innerHTML = D.facilities.map(f =>
+      `<li>${esc(f.name)}：<a href="${esc(f.url)}">${esc(f.note || '予約サイト')}</a>${f.updated ? '（' + esc(fmtTime(f.updated)) + ' 取得）' : ''}</li>`).join('');
+  }
+
+  function renderList() {
+    const rows = allDates().map(date => {
+      const L = dateLabel(date);
+      const cells = BANDS.map(([a, b]) => {
+        let sum = null; const parts = [];
+        for (const f of facs()) {
+          const m = hourMap(f, date);
+          let best = null;
+          for (let h = a; h < b; h++) { const v = freeAt(m[h]); if (v != null) best = Math.max(best ?? 0, v); }
+          if (best != null) { sum = (sum ?? 0) + best; if (best > 0) parts.push(f.name[0] + best); }
+        }
+        if (sum == null) return '<td class="na">–</td>';
+        return `<td class="${cls(sum)}"><b>${sum}</b>${parts.length ? '<small>' + esc(parts.join(' ')) + '</small>' : ''}</td>`;
+      }).join('');
+      return `<tr data-d="${date}"><th class="dt ${L.cls}">${L.md}<span>${L.w}${date === todayJST ? '・今日' : ''}</span></th>${cells}</tr>`;
+    });
+    $('listBody').innerHTML = rows.join('') || '<tr><td colspan="5">データがありません</td></tr>';
+  }
+
+  function renderDay(date) {
+    const dates = allDates();
+    if (!dates.includes(date)) date = dates[0];
+    $('days').innerHTML = dates.map(d => {
+      const L = dateLabel(d);
+      return `<button type="button" data-d="${d}" aria-current="${d === date}" class="${L.cls}">${L.md}<span>${L.w}</span></button>`;
+    }).join('');
+    const cur = $('days').querySelector('[aria-current=true]');
+    if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'center' });
+    const L = dateLabel(date);
+    $('dayTitle').textContent = date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日') + '（' + L.w + '）';
+
+    const F = facs(), maps = F.map(f => hourMap(f, date));
+    const hours = [...new Set(maps.flatMap(m => Object.keys(m).map(Number)))].sort((a, b) => a - b);
+    if (!hours.length) { $('dayTbl').innerHTML = '<tbody><tr><td>この日のデータはありません</td></tr></tbody>'; return; }
+    let h = '<thead><tr><th>時刻</th>' + F.map(f => `<th>${esc(f.name)}</th>`).join('') + '<th class="sum">計</th></tr></thead><tbody>';
+    for (let x = hours[0]; x <= hours[hours.length - 1]; x++) {
+      let row = `<tr><th>${x}時</th>`, sum = null;
+      F.forEach((f, i) => {
+        const b = maps[i][x];
+        const v = freeAt(b);
+        if (v != null) sum = (sum ?? 0) + v;
+        if (!b) { row += '<td class="na">–</td>'; return; }
+        if (hr(b.s) !== x && x !== hours[0]) return;              // 前の行から続く枠
+        const span = Math.min(hr(b.e), hours[hours.length - 1] + 1) - Math.max(hr(b.s), x);
+        const rs = span > 1 ? ` rowspan="${span}"` : '';
+        if (!b.total) { row += `<td class="na"${rs}>休</td>`; return; }
+        row += `<td class="${cls(b.free.length)}"${rs}><b>${b.free.length}<span class="t">/${b.total}</span></b>${b.free.length ? '<small>' + b.free.join(' ') + '</small>' : ''}</td>`;
+      });
+      row += `<td class="${cls(sum)}">${sum == null ? '–' : '<b>' + sum + '</b>'}</td></tr>`;
+      h += row;
+    }
+    $('dayTbl').innerHTML = h + '</tbody>';
+  }
+
+  function route() {
+    const m = /^#d(\d{4})(\d\d)(\d\d)$/.exec(location.hash);
+    const date = m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+    $('list').hidden = !!date; $('day').hidden = !date; $('back').hidden = !date;
+    if (date) renderDay(date); else renderList();
+  }
+  function go(date) { location.hash = date ? 'd' + date.replace(/-/g, '') : ''; }
+
+  $('chips').addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    const id = b.dataset.id;
+    sel = sel.includes(id) ? (sel.length > 1 ? sel.filter(x => x !== id) : sel) : [...sel, id];
+    try { localStorage.setItem('facSel', JSON.stringify(sel)); } catch (e2) {}
+    renderHeader(); route();
+  });
+  $('need').addEventListener('change', e => { need = +e.target.value; try { localStorage.setItem('needN', need); } catch (e2) {} route(); });
+  $('listBody').addEventListener('click', e => { const tr = e.target.closest('tr[data-d]'); if (tr) go(tr.dataset.d); });
+  $('days').addEventListener('click', e => { const b = e.target.closest('button[data-d]'); if (b) go(b.dataset.d); });
+  $('back').addEventListener('click', () => { if (history.length > 1 && location.hash) history.back(); else go(null); });
+  addEventListener('hashchange', route);
+
+  async function load() {
+    try {
+      if (window.__DATA__) { D = window.__DATA__; } else {
+      const r = await fetch('data.json?t=' + Date.now(), { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      D = await r.json();
+      }
+    } catch (e) {
+      $('upd').textContent = 'データを読み込めませんでした（' + e.message + '）';
+      return;
+    }
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem('facSel')); } catch (e) {}
+    const ids = D.facilities.map(f => f.id);
+    sel = Array.isArray(saved) ? saved.filter(x => ids.includes(x)) : [];
+    if (!sel.length) sel = ids;
+    renderHeader(); route();
+  }
+  load();
+  // 開いたままでも新しいデータを取り込む（10分ごと）
+  setInterval(() => { if (!document.hidden) load(); }, 10 * 60 * 1000);
+}
+</script>
+</body>
+</html>
