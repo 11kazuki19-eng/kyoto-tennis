@@ -47,7 +47,7 @@ GitHub の定期実行（schedule）は遅れたり飛ばされたりしやす�
 1. GitHub の **Settings → Developer settings → Personal access tokens → Fine-grained tokens** で鍵を作る。Repository access は `kyoto-tennis` だけ、Permissions は **Actions: Read and write** だけ。
 2. cron-job.org で次のジョブを作る。
    - URL：`https://api.github.com/repos/<ユーザー名>/kyoto-tennis/actions/workflows/update.yml/dispatches`
-   - 実行時刻：10分おき、7〜23時（タイムゾーン Asia/Tokyo）
+   - 実行時刻：10分おき（タイムゾーン Asia/Tokyo）。日本時間 0〜6時台の呼び出しはワークフロー側で何もせずに終わります
    - Request method：`POST`
    - Headers：`Authorization: Bearer <作った鍵>`、`Accept: application/vnd.github+json`
    - Request body：`{"ref":"main","inputs":{"mode":"auto"}}`
