@@ -1,6 +1,6 @@
 # 空き状況を取りに行き、GitHub Pages に公開する。あわせて空き通知（ntfy）を送る
 #
-# ふだんは外部の cron サービス（cron-job.org）から10分おきに mode=auto で呼び出す。
+# ふだんは外部の cron サービス（cron-job.org）から10分おきに mode=auto で呼び出す（日本時間 0〜6時台は休み）。
 #   auto: 前回の公開から25分以上たっていれば「全部取得して公開」、そうでなければ「空き通知の確認だけ」
 #   → 30分おきにサイトを更新し、その間の10分おきに宝が池・岡崎の直近2週間だけを見る
 name: update
@@ -30,7 +30,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 夜中（日本時間 0〜6時台）の自動実行は何もせずに終わる（手動の full / watch / test は動く）
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.t.outputs.run }}
+    steps:
+      - id: t
+        env:
+          MODE: ${{ inputs.mode || (github.event_name == 'push' && 'full') || 'auto' }}
+        run: |
+          h=$(TZ=Asia/Tokyo date +%H)
+          if [ "$MODE" = "auto" ] && [ "$h" -lt 7 ]; then
+            echo "日本時間 ${h}時台のため休みます"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
