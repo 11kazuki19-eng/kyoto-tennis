@@ -4,8 +4,13 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "scraper"))
+import os
+os.environ["MODE"] = "full"          # このテストは毎回「全部を取得して公開」の流れを見る
+os.environ.pop("NTFY_TOPIC", None)
 import scrape
 OUT = scrape.OUT
+scrape.watch.STATE = Path("/tmp/kyoto-tennis-test-state.json")
+scrape.watch.STATE.unlink(missing_ok=True)
 with sync_playwright() as p:
     b = p.chromium.launch(); pg = b.new_page()
     pg.goto((HERE / "growone_mock.html").as_uri()); g_res = pg.evaluate(scrape.js_expr(scrape.GROWONE_EXTRACT))
