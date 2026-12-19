@@ -25,6 +25,8 @@ from pathlib import Path
 
 from playwright.async_api import async_playwright
 
+import watch
+
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "docs" / "data.json"
 DEBUG = ROOT / "debug"
@@ -50,6 +52,8 @@ HOS_FULL_EVERY_H = float(os.environ.get("HOS_FULL_EVERY_H", 3))
 
 PAUSE = float(os.environ.get("PAUSE_SEC", 1.0))   # 相手のサーバーに負担をかけないよう、ページ読み込みの間に待つ秒数
 TIMEOUT = 60_000
+# MODE=auto のとき、前回の公開からこの分数以上たっていたら全部を取り直して公開する（それ以外は空き通知の確認だけ）
+FULL_EVERY_MIN = float(os.environ.get("FULL_EVERY_MIN", 25))
 
 GROWONE_EXTRACT = (HERE / "growone_extract.js").read_text(encoding="utf-8")
 HOS_EXTRACT = (HERE / "hos_extract.js").read_text(encoding="utf-8")
@@ -121,8 +125,10 @@ async def click_and_wait(page, text):
     await page.wait_for_load_state("load", timeout=TIMEOUT)
 
 
-async def scrape_growone(page):
-    """戻り値: {施設id: {"courts": [...], "days": {date: [blocks]}}}"""
+async def scrape_growone(page, facs=None, max_weeks=None):
+    """戻り値: {施設id: {"courts": [...], "days": {date: [blocks]}}}。facs・max_weeks で施設と週数を絞れる"""
+    facs = facs or GROWONE_FACILITIES
+    max_weeks = max_weeks or GROWONE_MAX_WEEKS
     log("予約システム: トップページ")
     await page.goto(GROWONE_WELCOME, timeout=TIMEOUT, wait_until="load")
     await page.evaluate(STEP_SEARCH_JS)
@@ -130,14 +136,14 @@ async def scrape_growone(page):
     await asyncio.sleep(PAUSE)
 
     log("予約システム: 施設を選択")
-    got = await page.evaluate(SELECT_FACILITIES_JS, GROWONE_FACILITIES)
+    got = await page.evaluate(SELECT_FACILITIES_JS, facs)
     if not got:
         raise RuntimeError("施設選択画面で対象の施設が見つかりませんでした")
     log("  選択:", "、".join(got))
     await click_and_wait(page, "選択した施設で検索")
 
-    result = {f["id"]: {"courts": [], "days": {}} for f in GROWONE_FACILITIES if f["page"] in got}
-    for week in range(GROWONE_MAX_WEEKS):
+    result = {f["id"]: {"courts": [], "days": {}} for f in facs if f["page"] in got}
+    for week in range(max_weeks):
         await asyncio.sleep(PAUSE)
         res = await page.evaluate(js_expr(GROWONE_EXTRACT))
         st = res["stats"]
@@ -271,6 +277,53 @@ async def scrape_hos(page, old=None, full=True, started=None):
 
 
 # ---------------- まとめ ----------------
+def set_output(**kw):
+    """GitHub Actions の次の手順に値を渡す（公開するかどうか）"""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a", encoding="utf-8") as f:
+            for k, v in kw.items():
+                f.write(f"{k}={v}\n")
+
+
+def decide_mode(prev, started):
+    mode = (os.environ.get("MODE") or "auto").strip().lower()
+    if mode in ("full", "watch", "test"):
+        return mode
+    try:
+        age = started - dt.datetime.fromisoformat(prev["updated"])
+    except Exception:
+        return "full"
+    return "full" if age >= dt.timedelta(minutes=FULL_EVERY_MIN) else "watch"
+
+
+def check_watch(state, g, today):
+    """取得結果のうち通知対象の施設について、新しく空いた枠を探して知らせる"""
+    names = {f["id"]: f["name"] for f in GROWONE_FACILITIES}
+    events = []
+    for fid in watch.CONFIG["facilities"]:
+        if fid in g:
+            events += watch.diff_and_update(state, fid, g[fid]["days"], today)
+    watch.notify(events, names, log)
+
+
+async def watch_only(prev, started, today):
+    """10分おきの確認：通知対象の施設の直近だけ読み、新しい空きを知らせる。公開はしない"""
+    facs = [f for f in GROWONE_FACILITIES if f["id"] in watch.CONFIG["facilities"]]
+    state = watch.load_state(prev)
+    async with async_playwright() as p:
+        browser = await p.chromium.launch()
+        ctx = await browser.new_context(locale="ja-JP", timezone_id="Asia/Tokyo", viewport={"width": 1280, "height": 900})
+        page = await ctx.new_page()
+        page.on("dialog", lambda d: (log("  ダイアログ:", d.message), asyncio.ensure_future(d.dismiss())))
+        try:
+            g = await scrape_growone(page, facs, watch.CONFIG["weeks"])
+        finally:
+            await browser.close()
+    check_watch(state, g, today)
+    watch.save_state(state, started)
+
+
 def load_previous():
     try:
         return json.loads(OUT.read_text(encoding="utf-8"))
@@ -284,6 +337,21 @@ async def main():
     prev = load_previous()
     prev_fac = {f["id"]: f for f in (prev or {}).get("facilities", [])}
     DEBUG.mkdir(exist_ok=True)
+    mode = decide_mode(prev, started)
+    log("モード:", {"full": "全部を取得して公開", "watch": "空き通知の確認だけ", "test": "テスト通知"}[mode])
+    set_output(deploy="true" if mode == "full" else "false")
+
+    if mode == "test":
+        ok = watch.send("テスト通知", "空き通知の設定ができました。条件に合う空きが出たら、ここに届きます。", watch.site_url(), log)
+        sys.exit(0 if ok else 1)
+    if mode == "watch":
+        try:
+            await watch_only(prev, started, today)
+        except Exception as ex:
+            log(f"空き通知の確認に失敗: {ex}")
+            traceback.print_exc()
+            sys.exit(1)
+        return
 
     facilities, errors, ok_count = [], [], 0
 
@@ -315,6 +383,13 @@ async def main():
         try:
             g = await scrape_growone(page)
             ok_count += 1
+            try:   # 空き通知（失敗してもサイトの更新は続ける）
+                state = watch.load_state(prev)
+                check_watch(state, g, today)
+                watch.save_state(state, started)
+            except Exception:
+                log("空き通知の確認に失敗")
+                traceback.print_exc()
         except Exception as ex:
             g = None
             msg = f"予約システムの取得に失敗: {ex}"

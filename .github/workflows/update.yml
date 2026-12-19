@@ -1,12 +1,21 @@
-# 30分ごとに空き状況を取りに行き、GitHub Pages に公開する
+# 空き状況を取りに行き、GitHub Pages に公開する。あわせて空き通知（ntfy）を送る
+#
+# ふだんは外部の cron サービス（cron-job.org）から10分おきに mode=auto で呼び出す。
+#   auto: 前回の公開から25分以上たっていれば「全部取得して公開」、そうでなければ「空き通知の確認だけ」
+#   → 30分おきにサイトを更新し、その間の10分おきに宝が池・岡崎の直近2週間だけを見る
 name: update
 
 on:
   schedule:
-    # 日本時間 7:05〜23:35 の毎時5分と35分（cron は UTC。混雑時は数分〜数十分遅れることがあります）
-    # 向島は相手の負担を減らすため、ふだんは直近2週間だけ読み、全期間は約3時間ごとに読む
+    # 予備（外部からの呼び出しが止まったとき用）。GitHub の定期実行は遅れたり飛ばされたりしやすい
     - cron: "5,35 22,23,0-14 * * *"
-  workflow_dispatch:        # Actions タブの「Run workflow」から手動でも動かせる
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "full=全部取得して公開（向島も全期間） / watch=空き通知の確認だけ / test=テスト通知を送る / auto=自動"
+        type: choice
+        options: [full, watch, test, auto]
+        default: full
   push:
     branches: [main]
     paths: ["docs/**", "scraper/**", ".github/workflows/**"]
@@ -24,6 +33,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      deploy: ${{ steps.scrape.outputs.deploy }}
     steps:
       - uses: actions/checkout@v4
 
@@ -43,13 +54,29 @@ jobs:
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           repo="${GITHUB_REPOSITORY#*/}"
-          curl -fsSL "https://${owner}.github.io/${repo}/data.json" -o docs/data.json || echo "前回のデータはありません（初回）"
+          curl -fsSL "https://${owner}.github.io/${repo}/data.json?t=${GITHUB_RUN_ID}" -o docs/data.json || echo "前回のデータはありません（初回）"
+
+      # 空き通知の「前回の空き」を前の実行から引き継ぐ
+      - uses: actions/cache/restore@v4
+        with:
+          path: state
+          key: watch-state-${{ github.run_id }}
+          restore-keys: watch-state-
 
       - name: Scrape
+        id: scrape
         run: python scraper/scrape.py
         env:
-          # 手動で「Run workflow」したときは向島も全期間を読む
-          HOS_FULL: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
+          MODE: ${{ inputs.mode || (github.event_name == 'push' && 'full') || 'auto' }}
+          # 手動で full を選んだときは向島も全期間を読む
+          HOS_FULL: ${{ inputs.mode == 'full' && '1' || '' }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+
+      - uses: actions/cache/save@v4
+        if: always() && hashFiles('state/watch.json') != ''
+        with:
+          path: state
+          key: watch-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Debug files
         if: always()
@@ -61,12 +88,15 @@ jobs:
           retention-days: 3
 
       - uses: actions/configure-pages@v5
+        if: steps.scrape.outputs.deploy == 'true'
       - uses: actions/upload-pages-artifact@v3
+        if: steps.scrape.outputs.deploy == 'true'
         with:
           path: docs
 
   deploy:
     needs: build
+    if: needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

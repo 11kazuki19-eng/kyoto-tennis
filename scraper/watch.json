@@ -1,0 +1,9 @@
+{
+  "_説明": "空き通知の条件。facilities は scrape.py の GROWONE_FACILITIES の id。weekdays は 0=月 … 6=日（祝日も曜日どおり）。from〜to の時間内に収まる枠を見る。min_free 面以上空いていて、前回より空きが増えたら通知する。weeks は 10分おきの確認で読む週数",
+  "facilities": ["takaragaike", "okazaki"],
+  "weekdays": [0, 1, 2, 3, 4],
+  "from": "16:00",
+  "to": "21:00",
+  "min_free": 1,
+  "weeks": 2
+}
