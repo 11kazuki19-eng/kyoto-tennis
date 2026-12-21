@@ -2,3 +2,4 @@
 - `hos_mock.html`：HOS 向島の日別ページと同じ構造の再現ページ（空き状況は架空）
 - `sample-data.json`：表示ページ確認用の架空データ
 - `test_watch.py`：空き通知（前回との比較、条件、モードの切り替え、ntfy への送信内容）のテスト
+- `test_holidays.js`：表示ページの祝日計算を内閣府の一覧（2026・2027年）と照らし合わせる（`node tests/test_holidays.js`）
