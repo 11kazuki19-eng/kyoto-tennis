@@ -129,10 +129,41 @@ footer li{margin:4px 0}
   try { need = +localStorage.getItem('needN') || 2; } catch (e) {}
   $('need').value = String(need);
 
+  // 日本の祝日（現行の祝日法：固定日・ハッピーマンデー・春分/秋分・振替休日・国民の休日）
+  const holCache = {};
+  function holidaysOf(y) {
+    if (holCache[y]) return holCache[y];
+    const H = {};
+    const k = (m, d) => y + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    const nthMon = (m, n) => { const w = new Date(y, m - 1, 1).getDay(); return 1 + (8 - w) % 7 + 7 * (n - 1); };
+    const eq = c => Math.floor(c + 0.242194 * (y - 1980) - Math.floor((y - 1980) / 4));
+    [[1, 1, '元日'], [1, nthMon(1, 2), '成人の日'], [2, 11, '建国記念の日'], [2, 23, '天皇誕生日'],
+     [3, eq(20.8431), '春分の日'], [4, 29, '昭和の日'], [5, 3, '憲法記念日'], [5, 4, 'みどりの日'],
+     [5, 5, 'こどもの日'], [7, nthMon(7, 3), '海の日'], [8, 11, '山の日'], [9, nthMon(9, 3), '敬老の日'],
+     [9, eq(23.2488), '秋分の日'], [10, nthMon(10, 2), 'スポーツの日'], [11, 3, '文化の日'], [11, 23, '勤労感謝の日']]
+      .forEach(([m, d, n]) => { H[k(m, d)] = n; });
+    for (let t = new Date(y, 0, 1); t.getFullYear() === y; t.setDate(t.getDate() + 1)) {
+      const key = k(t.getMonth() + 1, t.getDate());
+      if (H[key] || t.getDay() === 0) continue;
+      const p = new Date(t), n = new Date(t);
+      p.setDate(p.getDate() - 1); n.setDate(n.getDate() + 1);
+      const pk = k(p.getMonth() + 1, p.getDate()), nk = k(n.getMonth() + 1, n.getDate());
+      if (H[pk] && H[nk] && p.getFullYear() === y && n.getFullYear() === y) H[key] = '国民の休日';
+    }
+    for (let t = new Date(y, 0, 1); t.getFullYear() === y; t.setDate(t.getDate() + 1)) {
+      if (t.getDay() !== 0 || !H[k(t.getMonth() + 1, t.getDate())]) continue;
+      const s = new Date(t);   // 日曜の祝日 → 次の祝日でない日が振替休日
+      do s.setDate(s.getDate() + 1); while (H[k(s.getMonth() + 1, s.getDate())] && s.getFullYear() === y);
+      if (s.getFullYear() === y) H[k(s.getMonth() + 1, s.getDate())] = '振替休日';
+    }
+    return (holCache[y] = H);
+  }
   function dateLabel(iso) {
     const [y, m, d] = iso.split('-').map(Number);
     const w = new Date(y, m - 1, d).getDay();
-    return { md: m + '/' + d, w: W[w], cls: w === 0 ? 'we' : w === 6 ? 'sat' : '' };
+    const hol = holidaysOf(y)[iso] || '';
+    return { md: m + '/' + d, w: W[w], hol, tag: hol ? W[w] + '・祝' : W[w],
+             cls: w === 0 || hol ? 'we' : w === 6 ? 'sat' : '' };
   }
   function cls(v) { return v == null ? 'na' : v === 0 ? 'z' : v >= need ? 'g' : 'y'; }
   // 施設・日付ごとに「時刻 → その時刻を含む枠」
@@ -178,7 +209,7 @@ footer li{margin:4px 0}
         if (sum == null) return '<td class="na">–</td>';
         return `<td class="${cls(sum)}"><b>${sum}</b>${parts.length ? '<small>' + esc(parts.join(' ')) + '</small>' : ''}</td>`;
       }).join('');
-      return `<tr data-d="${date}"><th class="dt ${L.cls}">${L.md}<span>${L.w}${date === todayJST ? '・今日' : ''}</span></th>${cells}</tr>`;
+      return `<tr data-d="${date}"><th class="dt ${L.cls}"${L.hol ? ` title="${esc(L.hol)}"` : ''}>${L.md}<span>${L.tag}${date === todayJST ? '・今日' : ''}</span></th>${cells}</tr>`;
     });
     $('listBody').innerHTML = rows.join('') || '<tr><td colspan="5">データがありません</td></tr>';
   }
@@ -188,12 +219,12 @@ footer li{margin:4px 0}
     if (!dates.includes(date)) date = dates[0];
     $('days').innerHTML = dates.map(d => {
       const L = dateLabel(d);
-      return `<button type="button" data-d="${d}" aria-current="${d === date}" class="${L.cls}">${L.md}<span>${L.w}</span></button>`;
+      return `<button type="button" data-d="${d}" aria-current="${d === date}" class="${L.cls}"${L.hol ? ` title="${esc(L.hol)}"` : ''}>${L.md}<span>${L.hol ? L.w + '祝' : L.w}</span></button>`;
     }).join('');
     const cur = $('days').querySelector('[aria-current=true]');
     if (cur) cur.scrollIntoView({ block: 'nearest', inline: 'center' });
     const L = dateLabel(date);
-    $('dayTitle').textContent = date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日') + '（' + L.w + '）';
+    $('dayTitle').textContent = date.replace(/^(\d+)-0?(\d+)-0?(\d+)$/, '$1年$2月$3日') + '（' + L.w + (L.hol ? '・' + L.hol : '') + '）';
 
     const F = facs(), maps = F.map(f => hourMap(f, date));
     const hours = [...new Set(maps.flatMap(m => Object.keys(m).map(Number)))].sort((a, b) => a - b);
