@@ -54,6 +54,8 @@ PAUSE = float(os.environ.get("PAUSE_SEC", 1.0))   # 相手のサーバーに負�
 TIMEOUT = 60_000
 # MODE=auto のとき、前回の公開からこの分数以上たっていたら全部を取り直して公開する（それ以外は空き通知の確認だけ）
 FULL_EVERY_MIN = float(os.environ.get("FULL_EVERY_MIN", 25))
+# 予約システムが一時的に重いときなどに備え、失敗したらこの秒数待って1回だけやり直す
+RETRY_WAIT_SEC = float(os.environ.get("RETRY_WAIT_SEC", 30))
 
 GROWONE_EXTRACT = (HERE / "growone_extract.js").read_text(encoding="utf-8")
 HOS_EXTRACT = (HERE / "hos_extract.js").read_text(encoding="utf-8")
@@ -191,6 +193,20 @@ def trim_tail(result):
             r["days"].pop(dates.pop())
 
 
+async def scrape_growone_retry(page, facs=None, max_weeks=None):
+    """予約システムの取得。失敗したら少し待って1回だけやり直す"""
+    try:
+        return await scrape_growone(page, facs, max_weeks)
+    except Exception as e:
+        log(f"予約システムの取得に失敗（{e}）。{RETRY_WAIT_SEC:.0f}秒待ってやり直します")
+        try:
+            (DEBUG / "growone-1st.html").write_text(await page.content(), encoding="utf-8")
+        except Exception:
+            pass
+        await asyncio.sleep(RETRY_WAIT_SEC)
+        return await scrape_growone(page, facs, max_weeks)
+
+
 # ---------------- HOS 向島 ----------------
 def probe(url):
     """ブラウザを使わずに1回だけ取りに行き、つながるかどうかと時間をログに出す（原因調べ用）"""
@@ -317,7 +333,7 @@ async def watch_only(prev, started, today):
         page = await ctx.new_page()
         page.on("dialog", lambda d: (log("  ダイアログ:", d.message), asyncio.ensure_future(d.dismiss())))
         try:
-            g = await scrape_growone(page, facs, watch.CONFIG["weeks"])
+            g = await scrape_growone_retry(page, facs, watch.CONFIG["weeks"])
         finally:
             await browser.close()
     check_watch(state, g, today)
@@ -381,7 +397,7 @@ async def main():
 
         # 京都府・市町村共同施設予約システム
         try:
-            g = await scrape_growone(page)
+            g = await scrape_growone_retry(page)
             ok_count += 1
             try:   # 空き通知（失敗してもサイトの更新は続ける）
                 state = watch.load_state(prev)
