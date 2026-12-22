@@ -92,5 +92,29 @@ n = len(received)
 asyncio.run(scrape.watch_only(prev, t, "2026-12-19"))
 check(len(received) == n, "次の回は保存した状態と比べるので、同じ空きでは通知しない")
 watch.STATE.unlink(missing_ok=True)
+
+# 予約システムが一時的に失敗したら、1回だけやり直す
+scrape.RETRY_WAIT_SEC = 0
+scrape.DEBUG.mkdir(exist_ok=True)
+tries = []
+async def flaky(page, facs=None, max_weeks=None):
+    tries.append(1)
+    if len(tries) == 1:
+        raise RuntimeError("「ログインせずに空き状況を検索」が見つかりません")
+    return await fake_growone(page, facs, max_weeks)
+class FakePage:
+    async def content(self): return "<html></html>"
+scrape.scrape_growone = flaky
+g = asyncio.run(scrape.scrape_growone_retry(FakePage(), [], 2))
+check(len(tries) == 2 and "takaragaike" in g, "1回目が失敗しても、やり直して取得できる")
+async def broken(page, facs=None, max_weeks=None):
+    tries.append(1); raise RuntimeError("壊れた")
+scrape.scrape_growone = broken
+tries.clear()
+try:
+    asyncio.run(scrape.scrape_growone_retry(FakePage(), [], 2)); raised = False
+except RuntimeError:
+    raised = True
+check(raised and len(tries) == 2, "2回続けて失敗したら、やり直しは1回だけで失敗にする")
 srv.shutdown()
 print("ALL OK" if ok else "FAILED"); sys.exit(0 if ok else 1)

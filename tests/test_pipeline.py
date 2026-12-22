@@ -9,6 +9,7 @@ os.environ["MODE"] = "full"          # このテストは毎回「全部を取�
 os.environ.pop("NTFY_TOPIC", None)
 import scrape
 OUT = scrape.OUT
+scrape.RETRY_WAIT_SEC = 0
 scrape.watch.STATE = Path("/tmp/kyoto-tennis-test-state.json")
 scrape.watch.STATE.unlink(missing_ok=True)
 with sync_playwright() as p:
@@ -17,7 +18,7 @@ with sync_playwright() as p:
     pg.goto((HERE / "hos_mock.html").as_uri()); h_res = pg.evaluate(scrape.js_expr(scrape.HOS_EXTRACT))
     b.close()
 
-async def fake_growone(page):
+async def fake_growone(page, *a, **k):
     result = {}
     scrape.merge_week(result, g_res)
     scrape.trim_tail(result)
